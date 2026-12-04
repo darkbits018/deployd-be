@@ -66,3 +66,15 @@ def test_webhook_accepts_valid_signature(tmp_path):
     )
     assert res.status_code == 200
     assert "billing-api" in res.json()["triggered"]
+
+
+def test_logs_by_date(tmp_path):
+    client = get_authed_client(tmp_path)
+    res = client.get("/api/logs/billing-app/billing-api?date=2026-12-04")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["date"] == "2026-12-04"
+    assert len(data["lines"]) >= 1
+
+    bad = client.get("/api/logs/billing-app/billing-api?date=not-a-date")
+    assert bad.status_code == 400

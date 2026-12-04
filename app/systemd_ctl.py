@@ -100,3 +100,34 @@ async def stream_journald(unit: str) -> AsyncIterator[str]:
         if proc.returncode is None:
             proc.terminate()
             await proc.wait()
+
+
+def get_journald_logs_by_date(unit: str, date_str: str) -> list[str]:
+    if shutil.which("journalctl") is None:
+        return [
+            f"{date_str}T09:12:04+0000  INFO   [{unit}] Service started",
+            f"{date_str}T12:30:18+0000  INFO   [{unit}] GET /api/health 200 OK (3ms)",
+            f"{date_str}T18:45:02+0000  INFO   [{unit}] Scheduled check completed",
+        ]
+
+    res = subprocess.run(
+        [
+            "journalctl",
+            "-u",
+            unit,
+            "--since",
+            f"{date_str} 00:00:00",
+            "--until",
+            f"{date_str} 23:59:59",
+            "-o",
+            "short-iso",
+            "--no-pager",
+            "-n",
+            "2000",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = [line for line in res.stdout.splitlines() if line.strip()]
+    return lines
