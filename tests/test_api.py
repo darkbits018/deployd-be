@@ -78,3 +78,26 @@ def test_logs_by_date(tmp_path):
 
     bad = client.get("/api/logs/billing-app/billing-api?date=not-a-date")
     assert bad.status_code == 400
+
+
+def test_create_project_generates_configs(tmp_path):
+    client = get_authed_client(tmp_path)
+    res = client.post(
+        "/api/projects",
+        json={
+            "name": "Shop API",
+            "domain": "shop.yourdomain.com",
+            "repo": "darkbits018/shop",
+            "db_name": "shop_db",
+            "services": [
+                {"name": "api", "kind": "FastAPI", "port": 8003, "branch": "main"},
+                {"name": "ui", "kind": "React", "port": None, "branch": "main"},
+            ],
+        },
+    )
+    assert res.status_code == 201
+    data = res.json()
+    assert data["project"]["id"] == "shop-api"
+    assert len(data["project"]["services"]) == 2
+    assert "server_name shop.yourdomain.com;" in data["generated"]["nginx_conf"]
+    assert "shop-api-api.service" in data["generated"]["systemd_units"]

@@ -1,4 +1,5 @@
 import json
+import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
@@ -13,6 +14,132 @@ router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depe
 
 class DeployRequest(BaseModel):
     branch: str = "main"
+
+
+class NewServiceInput(BaseModel):
+    name: str
+    kind: str = "FastAPI"
+    port: int | None = 8003
+    branch: str = "main"
+
+
+class CreateProjectRequest(BaseModel):
+    name: str
+    domain: str
+    repo: str
+    db_name: str = "None"
+    services: list[NewServiceInput]
+
+
+def _slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-") or "app"
+
+
+def _render_nginx_conf(project_id: str, domain: str, api_port: int | None) -> str:
+    api_block = (
+        f"    location /api/ {{\n"
+        f"        proxy_pass http://127.0.0.1:{api_port};\n"
+        f"        proxy_set_header Host $host;\n"
+        f"        proxy_set_header X-Real-IP $remote_addr;\n"
+        f"        proxy_buffering off;\n"
+        f"    }}\n"
+        if api_port
+        else ""
+    )
+    return (
+        f"server {{\n"
+        f"    listen 80;\n"
+        f"    server_name {domain};\n\n"
+        f"    root /var/www/{project_id};\n"
+        f"    index index.html;\n\n"
+        f"    location / {{\n"
+        f"        try_files $uri $uri/ /index.html;\n"
+        f"    }}\n"
+        f"{api_block}}}\n"
+    )
+
+
+def _render_systemd_unit(project_id: str, service_id: str, port: int | None) -> str:
+    cmd = (
+        f"/opt/apps/{service_id}/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port {port}"
+        if port
+        else f"/opt/apps/{service_id}/.venv/bin/python -m app.worker"
+    )
+    return (
+        f"[Unit]\n"
+        f"Description=Deployd service {project_id}/{service_id}\n"
+        f"After=network.target postgresql.service\n\n"
+        f"[Service]\n"
+        f"User=opc\n"
+        f"WorkingDirectory=/opt/apps/{service_id}\n"
+        f"ExecStart={cmd}\n"
+        f"Restart=always\n"
+        f"RestartSec=3\n\n"
+        f"[Install]\n"
+        f"WantedBy=multi-user.target\n"
+    )
+
+
+@router.post("", status_code=201)
+def create_project(body: CreateProjectRequest):
+    project_id = _slug(body.name)
+    if not body.services:
+        raise HTTPException(status_code=400, detail="At least one service is required")
+
+    with get_conn() as conn:
+        exists = conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if exists:
+            raise HTTPException(status_code=409, detail=f"Project '{project_id}' already exists")
+
+        conn.execute(
+            "INSERT INTO projects (id, name, domain, repo, db_name) VALUES (?, ?, ?, ?, ?)",
+            (project_id, body.name.strip(), body.domain.strip(), body.repo.strip(), body.db_name.strip() or "None"),
+        )
+
+        created_services = []
+        systemd_units: dict[str, str] = {}
+        api_port: int | None = None
+
+        for svc in body.services:
+            svc_id = f"{project_id}-{_slug(svc.name)}"
+            unit = "nginx.service" if svc.kind.lower() == "react" else f"{svc_id}.service"
+            app_dir = f"/var/www/{project_id}" if svc.kind.lower() == "react" else f"/opt/apps/{svc_id}"
+            if svc.port and api_port is None:
+                api_port = svc.port
+
+            conn.execute(
+                "INSERT INTO services (id, project_id, name, kind, port, unit, app_dir, branch, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (svc_id, project_id, svc.name.strip(), svc.kind, svc.port, unit, app_dir, svc.branch, "running"),
+            )
+            created_services.append(
+                {
+                    "id": svc_id,
+                    "name": svc.name.strip(),
+                    "kind": svc.kind,
+                    "port": svc.port,
+                    "unit": unit,
+                    "status": "running",
+                }
+            )
+            if unit != "nginx.service":
+                systemd_units[unit] = _render_systemd_unit(project_id, svc_id, svc.port)
+
+    nginx_conf = _render_nginx_conf(project_id, body.domain.strip(), api_port)
+    return {
+        "project": {
+            "id": project_id,
+            "name": body.name.strip(),
+            "domain": body.domain.strip(),
+            "repo": body.repo.strip(),
+            "db": body.db_name.strip() or "None",
+            "services": created_services,
+        },
+        "generated": {
+            "nginx_path": f"/etc/nginx/conf.d/{project_id}.conf",
+            "nginx_conf": nginx_conf,
+            "systemd_units": systemd_units,
+        },
+    }
 
 
 @router.get("")
