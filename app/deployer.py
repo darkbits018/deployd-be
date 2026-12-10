@@ -1,10 +1,15 @@
 import asyncio
 import json
+import re
 import time
+from pathlib import Path
 
 import httpx
 
 from app.db import get_conn
+from app.deployment_executor import DeploymentStage, execute_compose_deploy, execute_systemd_deploy
+from app.deployment_models import BackendInput, DeploymentInput, FrontendInput
+from app.deployment_planner import build_deployment_plan
 from app.systemd_ctl import is_systemd_available, restart_systemd_unit
 
 
@@ -95,3 +100,88 @@ async def execute_deploy(service_id: str, branch: str, commit_msg: str = "manual
         conn.execute("UPDATE services SET status = ? WHERE id = ?", (svc_status, service_id))
 
     return run_id
+
+
+def _project_plan(row):
+    if not row["frontend_repo"] or not row["backend_repo"]:
+        raise ValueError(f"Project {row['id']} has no dual-repository deployment configuration")
+    return build_deployment_plan(
+        row["id"],
+        DeploymentInput(
+            deployment_mode=row["deployment_mode"],
+            frontend=FrontendInput(
+                repo=row["frontend_repo"],
+                branch=row["frontend_branch"] or "main",
+                domain=row["frontend_domain"],
+                build_command=row["frontend_build_command"] or "npm run build",
+                output_dir=row["frontend_output_dir"] or "dist",
+            ),
+            backend=BackendInput(
+                repo=row["backend_repo"],
+                branch=row["backend_branch"] or "main",
+                domain=row["backend_domain"],
+                port=row["backend_port"] or 8000,
+                health_path=row["backend_health_path"] or "/api/health",
+            ),
+            environment=json.loads(row["environment_json"] or "{}"),
+        ),
+    )
+
+
+def _redact(lines: list[str], secrets: dict[str, str]) -> list[str]:
+    result = lines
+    for secret in secrets.values():
+        if secret:
+            result = [line.replace(secret, "[REDACTED]") for line in result]
+    return result
+
+
+async def execute_project_deploy(project_id: str, branch: str | None = None) -> None:
+    with get_conn() as conn:
+        project = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not project:
+            raise ValueError(f"Project {project_id} not found")
+        plan = _project_plan(project)
+        services = conn.execute(
+            "SELECT id FROM services WHERE project_id = ? ORDER BY id",
+            (project_id,),
+        ).fetchall()
+        service_ids = [row["id"] for row in services]
+        conn.execute("UPDATE services SET status = 'deploying' WHERE project_id = ?", (project_id,))
+        run_ids: dict[str, int] = {}
+        for service_id in service_ids:
+            cur = conn.execute(
+                """INSERT INTO build_runs
+                    (service_id, status, branch, commit_msg, duration, created_at)
+                    VALUES (?, 'deploying', ?, 'project deployment', '...', 'just now')""",
+                (service_id, branch or "configured"),
+            )
+            run_ids[service_id] = int(cur.lastrowid)
+
+    try:
+        if plan.mode == "compose":
+            stages = await execute_compose_deploy(plan)
+        else:
+            stages = await execute_systemd_deploy(plan)
+    except Exception as exc:
+        stages = [DeploymentStage("Deployment", "failed", [f"Deployment failed: {exc}"])]
+
+    secrets = plan.environment
+    final_status = "passed" if stages and all(stage.status == "passed" for stage in stages) else "failed"
+    with get_conn() as conn:
+        for service_id, run_id in run_ids.items():
+            for position, stage in enumerate(stages):
+                conn.execute(
+                    """INSERT INTO build_stages
+                        (run_id, position, name, status, duration, logs_json)
+                        VALUES (?, ?, ?, ?, ?, ?)""",
+                    (run_id, position, stage.name, stage.status, "...", json.dumps(_redact(stage.logs, secrets))),
+                )
+            conn.execute(
+                "UPDATE build_runs SET status = ?, duration = ? WHERE id = ?",
+                (final_status, f"{max(1, len(stages))} stages", run_id),
+            )
+        conn.execute(
+            "UPDATE services SET status = ? WHERE project_id = ?",
+            ("running" if final_status == "passed" else "failed", project_id),
+        )

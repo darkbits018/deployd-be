@@ -6,7 +6,7 @@ from pydantic import BaseModel, model_validator
 
 from app.auth import get_current_user
 from app.db import get_conn
-from app.deployer import execute_deploy
+from app.deployer import execute_deploy, execute_project_deploy
 from app.deployment_models import BackendInput, DeploymentInput, DeploymentMode, FrontendInput
 from app.deployment_planner import build_deployment_plan, render_compose_file, render_proxy_preview, render_systemd_units
 from app.systemd_ctl import get_service_metrics, restart_systemd_unit
@@ -16,6 +16,10 @@ router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depe
 
 class DeployRequest(BaseModel):
     branch: str = "main"
+
+
+class ProjectDeployRequest(BaseModel):
+    branch: str | None = None
 
 
 class NewServiceInput(BaseModel):
@@ -81,6 +85,40 @@ def _render_systemd_unit(project_id: str, service_id: str, port: int | None) -> 
         if port
         else f"/opt/apps/{service_id}/.venv/bin/python -m app.worker"
     )
+
+
+def _deployment_input_from_row(row) -> DeploymentInput:
+    if not row["frontend_repo"] or not row["backend_repo"]:
+        raise HTTPException(status_code=409, detail="Project has no dual-repository deployment configuration")
+    return DeploymentInput(
+        deployment_mode=row["deployment_mode"],
+        frontend=FrontendInput(
+            repo=row["frontend_repo"],
+            branch=row["frontend_branch"] or "main",
+            domain=row["frontend_domain"],
+            build_command=row["frontend_build_command"] or "npm run build",
+            output_dir=row["frontend_output_dir"] or "dist",
+        ),
+        backend=BackendInput(
+            repo=row["backend_repo"],
+            branch=row["backend_branch"] or "main",
+            domain=row["backend_domain"],
+            port=row["backend_port"] or 8000,
+            health_path=row["backend_health_path"] or "/api/health",
+        ),
+        environment=json.loads(row["environment_json"] or "{}"),
+    )
+
+
+def _generated_for_row(row) -> dict:
+    plan = build_deployment_plan(row["id"], _deployment_input_from_row(row))
+    return {
+        "nginx_path": None,
+        "nginx_conf": None,
+        "systemd_units": render_systemd_units(plan) if plan.mode == "systemd" else {},
+        "compose_file": render_compose_file(plan) if plan.mode == "compose" else None,
+        "proxy_targets": render_proxy_preview(plan)["targets"],
+    }
     return (
         f"[Unit]\n"
         f"Description=Deployd service {project_id}/{service_id}\n"
@@ -133,6 +171,45 @@ def create_project(body: CreateProjectRequest):
                     json.dumps(body.environment),
                 ),
             )
+            frontend_unit = (
+                f"{project_id}-frontend.service"
+                if body.deployment_mode == "systemd"
+                else f"compose:{project_id}:frontend"
+            )
+            backend_unit = (
+                f"{project_id}-backend.service"
+                if body.deployment_mode == "systemd"
+                else f"compose:{project_id}:backend"
+            )
+            conn.executemany(
+                """INSERT INTO services
+                    (id, project_id, name, kind, port, unit, app_dir, branch, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (
+                        f"{project_id}-frontend",
+                        project_id,
+                        "frontend",
+                        "React",
+                        None,
+                        frontend_unit,
+                        f"/opt/apps/{project_id}/frontend",
+                        frontend.branch,
+                        "deploying",
+                    ),
+                    (
+                        f"{project_id}-backend",
+                        project_id,
+                        "backend",
+                        "FastAPI",
+                        backend.port,
+                        backend_unit,
+                        f"/opt/apps/{project_id}/backend",
+                        backend.branch,
+                        "deploying",
+                    ),
+                ],
+            )
         deployment_input = DeploymentInput(
             deployment_mode=body.deployment_mode,
             frontend=frontend,
@@ -157,7 +234,24 @@ def create_project(body: CreateProjectRequest):
                 "deployment_mode": body.deployment_mode,
                 "frontend": frontend.model_dump(exclude={"repo"}),
                 "backend": backend.model_dump(exclude={"repo"}),
-                "services": [],
+                "services": [
+                    {
+                        "id": f"{project_id}-frontend",
+                        "name": "frontend",
+                        "kind": "React",
+                        "port": None,
+                        "unit": frontend_unit,
+                        "status": "deploying",
+                    },
+                    {
+                        "id": f"{project_id}-backend",
+                        "name": "backend",
+                        "kind": "FastAPI",
+                        "port": backend.port,
+                        "unit": backend_unit,
+                        "status": "deploying",
+                    },
+                ],
             },
             "generated": generated,
         }
@@ -236,6 +330,7 @@ def list_projects():
                     "domain": p["domain"],
                     "repo": p["repo"],
                     "db": p["db_name"],
+                    "deployment_mode": p["deployment_mode"],
                     "services": [
                         {
                             "id": s["id"],
@@ -250,6 +345,40 @@ def list_projects():
                 }
             )
         return result
+
+
+@router.get("/{project_id}/deployment-plan")
+def get_deployment_plan(project_id: str):
+    with get_conn() as conn:
+        project = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        generated = _generated_for_row(project)
+        return {
+            "project": {
+                "id": project["id"],
+                "name": project["name"],
+                "deployment_mode": project["deployment_mode"],
+                "frontend_domain": project["frontend_domain"],
+                "backend_domain": project["backend_domain"],
+            },
+            "generated": generated,
+        }
+
+
+@router.post("/{project_id}/deploy", status_code=202)
+def trigger_project_deploy(
+    project_id: str,
+    body: ProjectDeployRequest,
+    background_tasks: BackgroundTasks,
+):
+    with get_conn() as conn:
+        project = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        _deployment_input_from_row(project)
+    background_tasks.add_task(execute_project_deploy, project_id, body.branch)
+    return {"queued": True, "project_id": project_id, "deployment_mode": project["deployment_mode"]}
 
 
 @router.get("/{project_id}/services/{service_id}")

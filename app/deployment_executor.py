@@ -40,6 +40,11 @@ def _project_root(root: Path, project_id: str) -> Path:
     return project_root
 
 
+def _write_environment(plan: DeploymentPlan, project_root: Path) -> None:
+    contents = "".join(f"{key}={value}\n" for key, value in sorted(plan.environment.items()))
+    (project_root / ".env").write_text(contents, encoding="utf-8")
+
+
 async def _clone(repo: str, branch: str, destination: Path, runner: CommandRunner) -> tuple[bool, list[str]]:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if (destination / ".git").exists():
@@ -53,6 +58,7 @@ async def execute_compose_deploy(
     runner: CommandRunner = run_command,
 ) -> list[DeploymentStage]:
     project_root = _project_root(root, plan.project_id)
+    _write_environment(plan, project_root)
     stages: list[DeploymentStage] = []
 
     clone_logs: list[str] = []
@@ -86,6 +92,7 @@ async def execute_systemd_deploy(
     runner: CommandRunner = run_command,
 ) -> list[DeploymentStage]:
     project_root = _project_root(root, plan.project_id)
+    _write_environment(plan, project_root)
     stages: list[DeploymentStage] = []
     clone_logs: list[str] = []
     for name, repo, branch in (

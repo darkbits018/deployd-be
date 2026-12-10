@@ -9,6 +9,7 @@ class DeploymentPlan:
     mode: str
     frontend: FrontendInput
     backend: BackendInput
+    environment: dict[str, str]
     environment_keys: tuple[str, ...]
 
 
@@ -19,6 +20,7 @@ def build_deployment_plan(project_id: str, deployment: DeploymentInput) -> Deplo
         mode=deployment.deployment_mode,
         frontend=deployment.frontend,
         backend=deployment.backend,
+        environment=dict(deployment.environment),
         environment_keys=tuple(sorted(deployment.environment)),
     )
 

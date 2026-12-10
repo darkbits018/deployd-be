@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import importlib
 
 from fastapi.testclient import TestClient
 
@@ -157,3 +158,44 @@ def test_create_project_rejects_unsafe_repository_and_port(tmp_path):
         },
     )
     assert res.status_code == 422
+
+
+def test_project_deployment_plan_and_queue(tmp_path, monkeypatch):
+    client = get_authed_client(tmp_path)
+    created = client.post(
+        "/api/projects",
+        json={
+            "name": "Deployable Store",
+            "deployment_mode": "systemd",
+            "frontend": {
+                "repo": "https://github.com/acme/store-fe.git",
+                "branch": "main",
+                "domain": "store.example.com",
+            },
+            "backend": {
+                "repo": "https://github.com/acme/store-be.git",
+                "branch": "main",
+                "domain": "api.store.example.com",
+                "port": 8011,
+            },
+            "environment": {"TOKEN": "do-not-return"},
+        },
+    )
+    assert created.status_code == 201
+
+    plan = client.get("/api/projects/deployable-store/deployment-plan")
+    assert plan.status_code == 200
+    assert plan.json()["project"]["deployment_mode"] == "systemd"
+    assert "do-not-return" not in plan.text
+    assert "deployable-store-backend.service" in plan.json()["generated"]["systemd_units"]
+
+    projects_router = importlib.import_module("app.routers.projects")
+    queued: list[tuple[str, str | None]] = []
+
+    async def fake_deploy(project_id: str, branch: str | None = None):
+        queued.append((project_id, branch))
+
+    monkeypatch.setattr(projects_router, "execute_project_deploy", fake_deploy)
+    deploy = client.post("/api/projects/deployable-store/deploy", json={"branch": "main"})
+    assert deploy.status_code == 202
+    assert queued == [("deployable-store", "main")]
