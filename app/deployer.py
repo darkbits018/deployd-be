@@ -146,6 +146,10 @@ def _redact(lines: list[str], secrets: dict[str, str]) -> list[str]:
     return result
 
 
+def _deployment_run_branch(plan, branch: str | None) -> str:
+    return branch or plan.backend.branch
+
+
 async def execute_project_deploy(project_id: str, branch: str | None = None) -> None:
     with get_conn() as conn:
         project = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
@@ -164,7 +168,7 @@ async def execute_project_deploy(project_id: str, branch: str | None = None) -> 
                 """INSERT INTO build_runs
                     (service_id, status, branch, commit_msg, duration, created_at)
                     VALUES (?, 'deploying', ?, 'project deployment', '...', 'just now')""",
-                (service_id, branch or "configured"),
+                (service_id, _deployment_run_branch(plan, branch)),
             )
             run_ids[service_id] = int(cur.lastrowid)
 

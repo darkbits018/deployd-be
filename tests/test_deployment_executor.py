@@ -71,5 +71,26 @@ async def test_systemd_deploy_writes_units_and_stops_after_failed_build(tmp_path
         "Build Frontend",
     ]
     assert stages[-1].status == "failed"
-    assert (tmp_path / "systemd" / "storefront-backend.service").exists()
+    assert not (tmp_path / "systemd" / "storefront-backend.service").exists()
     assert not any(command[:3] == ["sudo", "systemctl", "daemon-reload"] for command in runner.commands)
+
+
+@pytest.mark.anyio
+async def test_systemd_deploy_installs_services_only_after_build_succeeds(tmp_path):
+    runner = Recorder()
+    stages = await execute_systemd_deploy(plan("systemd"), tmp_path, runner=runner, health_checker=healthy)
+
+    assert [stage.name for stage in stages] == [
+        "Clone Repositories",
+        "Create Backend Environment",
+        "Install Backend Dependencies",
+        "Build Frontend",
+        "Install Services",
+        "Reload Services",
+        "Health Check",
+    ]
+    unit_dir = tmp_path / "storefront" / ".deployd" / "units"
+    assert (unit_dir / "storefront-backend.service").exists()
+    install_index = runner.commands.index(["sudo", "/usr/local/sbin/deployd-install-units", "storefront", str(unit_dir)])
+    build_index = next(index for index, command in enumerate(runner.commands) if command[:2] == ["npm", "run"])
+    assert build_index < install_index

@@ -131,16 +131,6 @@ async def execute_systemd_deploy(
             return stages
     stages.append(DeploymentStage("Clone Repositories", "passed", clone_logs))
 
-    unit_dir = systemd_dir or (project_root / ".deployd" / "units")
-    unit_dir.mkdir(parents=True, exist_ok=True)
-    for unit_name, content in render_systemd_units(plan).items():
-        (unit_dir / unit_name).write_text(content, encoding="utf-8")
-    if systemd_dir is None:
-        ok, logs = await runner(["sudo", "/usr/local/sbin/deployd-install-units", plan.project_id, str(unit_dir)], project_root)
-        stages.append(DeploymentStage("Install Services", "passed" if ok else "failed", logs))
-        if not ok:
-            return stages
-
     ok, logs = await runner(["python3.12", "-m", "venv", ".venv"], project_root / "backend")
     stages.append(DeploymentStage("Create Backend Environment", "passed" if ok else "failed", logs))
     if not ok:
@@ -154,6 +144,17 @@ async def execute_systemd_deploy(
     stages.append(DeploymentStage("Build Frontend", "passed" if ok else "failed", logs))
     if not ok:
         return stages
+
+    unit_dir = systemd_dir or (project_root / ".deployd" / "units")
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    for unit_name, content in render_systemd_units(plan).items():
+        (unit_dir / unit_name).write_text(content, encoding="utf-8")
+    if systemd_dir is None:
+        ok, logs = await runner(["sudo", "/usr/local/sbin/deployd-install-units", plan.project_id, str(unit_dir)], project_root)
+        stages.append(DeploymentStage("Install Services", "passed" if ok else "failed", logs))
+        if not ok:
+            return stages
+
     ok, logs = await runner(["sudo", "systemctl", "daemon-reload"], project_root)
     if not ok:
         stages.append(DeploymentStage("Reload Services", "failed", logs))
