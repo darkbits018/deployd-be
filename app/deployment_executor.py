@@ -48,6 +48,10 @@ def _write_environment(plan: DeploymentPlan, project_root: Path) -> None:
     (project_root / ".env").write_text(contents, encoding="utf-8")
 
 
+def _frontend_install_command(frontend_root: Path) -> list[str]:
+    return ["npm", "ci"] if (frontend_root / "package-lock.json").is_file() else ["npm", "install"]
+
+
 async def _clone(repo: str, branch: str, destination: Path, runner: CommandRunner) -> tuple[bool, list[str]]:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if (destination / ".git").exists():
@@ -140,7 +144,13 @@ async def execute_systemd_deploy(
     if not ok:
         return stages
 
-    ok, logs = await runner(shlex.split(plan.frontend.build_command), project_root / "frontend")
+    frontend_root = project_root / "frontend"
+    ok, logs = await runner(_frontend_install_command(frontend_root), frontend_root)
+    stages.append(DeploymentStage("Install Frontend Dependencies", "passed" if ok else "failed", logs))
+    if not ok:
+        return stages
+
+    ok, logs = await runner(shlex.split(plan.frontend.build_command), frontend_root)
     stages.append(DeploymentStage("Build Frontend", "passed" if ok else "failed", logs))
     if not ok:
         return stages

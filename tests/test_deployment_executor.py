@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.deployment_executor import execute_compose_deploy, execute_systemd_deploy
+from app.deployment_executor import _frontend_install_command, execute_compose_deploy, execute_systemd_deploy
 from app.deployment_models import BackendInput, DeploymentInput, FrontendInput
 from app.deployment_planner import build_deployment_plan
 
@@ -38,6 +38,8 @@ class Recorder:
             target = Path(argv[-1])
             target.mkdir(parents=True, exist_ok=True)
             (target / "Dockerfile").write_text("FROM scratch", encoding="utf-8")
+            if target.name == "frontend":
+                (target / "package-lock.json").write_text("{}", encoding="utf-8")
         if self.failed_command and self.failed_command in argv:
             return False, [f"failed: {self.failed_command}"]
         return True, ["ok"]
@@ -61,18 +63,29 @@ async def test_compose_deploy_clones_both_repositories_and_starts_stack(tmp_path
 
 @pytest.mark.anyio
 async def test_systemd_deploy_writes_units_and_stops_after_failed_build(tmp_path):
-    runner = Recorder(failed_command="npm")
+    runner = Recorder(failed_command="run")
     stages = await execute_systemd_deploy(plan("systemd"), tmp_path, tmp_path / "systemd", runner=runner)
 
     assert [stage.name for stage in stages] == [
         "Clone Repositories",
         "Create Backend Environment",
         "Install Backend Dependencies",
+        "Install Frontend Dependencies",
         "Build Frontend",
     ]
     assert stages[-1].status == "failed"
     assert not (tmp_path / "systemd" / "storefront-backend.service").exists()
     assert not any(command[:3] == ["sudo", "systemctl", "daemon-reload"] for command in runner.commands)
+
+
+def test_frontend_install_uses_ci_when_lockfile_exists(tmp_path):
+    (tmp_path / "package-lock.json").write_text("{}", encoding="utf-8")
+
+    assert _frontend_install_command(tmp_path) == ["npm", "ci"]
+
+
+def test_frontend_install_uses_npm_install_without_lockfile(tmp_path):
+    assert _frontend_install_command(tmp_path) == ["npm", "install"]
 
 
 @pytest.mark.anyio
@@ -84,6 +97,7 @@ async def test_systemd_deploy_installs_services_only_after_build_succeeds(tmp_pa
         "Clone Repositories",
         "Create Backend Environment",
         "Install Backend Dependencies",
+        "Install Frontend Dependencies",
         "Build Frontend",
         "Install Services",
         "Reload Services",
@@ -93,4 +107,5 @@ async def test_systemd_deploy_installs_services_only_after_build_succeeds(tmp_pa
     assert (unit_dir / "storefront-backend.service").exists()
     install_index = runner.commands.index(["sudo", "/usr/local/sbin/deployd-install-units", "storefront", str(unit_dir)])
     build_index = next(index for index, command in enumerate(runner.commands) if command[:2] == ["npm", "run"])
-    assert build_index < install_index
+    install_index = next(index for index, command in enumerate(runner.commands) if command[:2] == ["npm", "ci"])
+    assert install_index < build_index
