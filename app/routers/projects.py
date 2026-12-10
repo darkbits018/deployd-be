@@ -7,7 +7,8 @@ from pydantic import BaseModel, model_validator
 from app.auth import get_current_user
 from app.db import get_conn
 from app.deployer import execute_deploy
-from app.deployment_models import BackendInput, DeploymentMode, FrontendInput
+from app.deployment_models import BackendInput, DeploymentInput, DeploymentMode, FrontendInput
+from app.deployment_planner import build_deployment_plan, render_compose_file, render_proxy_preview, render_systemd_units
 from app.systemd_ctl import get_service_metrics, restart_systemd_unit
 
 router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depends(get_current_user)])
@@ -132,6 +133,20 @@ def create_project(body: CreateProjectRequest):
                     json.dumps(body.environment),
                 ),
             )
+        deployment_input = DeploymentInput(
+            deployment_mode=body.deployment_mode,
+            frontend=frontend,
+            backend=backend,
+            environment=body.environment,
+        )
+        plan = build_deployment_plan(project_id, deployment_input)
+        generated = {
+            "nginx_path": None,
+            "nginx_conf": None,
+            "systemd_units": render_systemd_units(plan) if body.deployment_mode == "systemd" else {},
+            "compose_file": render_compose_file(plan) if body.deployment_mode == "compose" else None,
+            "proxy_targets": render_proxy_preview(plan)["targets"],
+        }
         return {
             "project": {
                 "id": project_id,
@@ -144,16 +159,7 @@ def create_project(body: CreateProjectRequest):
                 "backend": backend.model_dump(exclude={"repo"}),
                 "services": [],
             },
-            "generated": {
-                "nginx_path": None,
-                "nginx_conf": None,
-                "systemd_units": {},
-                "compose_file": "services:\n  frontend:\n    build: ./frontend\n  backend:\n    build: ./backend\n",
-                "proxy_targets": [
-                    {"domain": frontend.domain, "target": "frontend:80"},
-                    {"domain": backend.domain, "target": f"backend:{backend.port}"},
-                ],
-            },
+            "generated": generated,
         }
 
     project_id = _slug(body.name)
