@@ -61,7 +61,7 @@ def restart_systemd_unit(unit: str) -> tuple[bool, str]:
         return True, f"[dev] simulated restart of {unit}"
 
     res = subprocess.run(
-        ["sudo", "systemctl", "restart", unit],
+        ["sudo", "/usr/local/sbin/deployd-systemctl", "restart", unit],
         capture_output=True,
         text=True,
         check=False,

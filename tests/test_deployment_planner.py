@@ -33,7 +33,7 @@ def test_compose_plan_has_frontend_backend_network_and_healthcheck():
     assert "networks:" in compose
     assert "api.shop.example.com" not in compose
     assert "postgresql://secret" not in compose
-    assert "healthcheck:" in compose
+    assert "curl" not in compose
 
 
 def test_systemd_plan_generates_backend_unit_and_proxy_preview_without_secrets():

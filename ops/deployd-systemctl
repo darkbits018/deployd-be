@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+action="${1:-}"
+unit="${2:-}"
+if [[ "$action" != "restart" && "$action" != "status" ]]; then
+  echo "unsupported systemd action" >&2
+  exit 2
+fi
+if [[ ! "$unit" =~ ^[a-z0-9]+(-[a-z0-9]+)*-(backend|frontend|worker|api|ui)\.service$ ]]; then
+  echo "unit is outside the Deployd namespace" >&2
+  exit 2
+fi
+
+systemctl "$action" "$unit"

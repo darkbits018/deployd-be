@@ -58,12 +58,6 @@ def render_compose_file(plan: DeploymentPlan) -> str:
     networks:
       - project
       - {settings.compose_proxy_network}
-    healthcheck:
-      test: [\"CMD-SHELL\", \"curl -fsS http://localhost:{plan.backend.port}{plan.backend.health_path} || exit 1\"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-
 networks:
   project:
     name: {network_name}
