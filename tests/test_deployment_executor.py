@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.deployment_executor import _frontend_install_command, execute_compose_deploy, execute_systemd_deploy
+from app.deployment_executor import _frontend_install_command, execute_compose_deploy, execute_systemd_deploy, wait_for_health
 from app.deployment_models import BackendInput, DeploymentInput, FrontendInput
 from app.deployment_planner import build_deployment_plan
 
@@ -47,6 +47,24 @@ class Recorder:
 
 async def healthy(_port: int, path: str) -> tuple[bool, str]:
     return True, f"healthy {path}"
+
+
+@pytest.mark.anyio
+async def test_wait_for_health_retries_until_service_is_ready():
+    attempts = 0
+
+    async def delayed_health(_port: int, path: str) -> tuple[bool, str]:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            return False, f"not ready {path}"
+        return True, f"healthy {path}"
+
+    ok, log = await wait_for_health(8010, "/api/health", delayed_health, timeout_seconds=1, interval_seconds=0)
+
+    assert ok is True
+    assert attempts == 3
+    assert "3 attempts" in log
 
 
 @pytest.mark.anyio

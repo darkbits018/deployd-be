@@ -75,9 +75,31 @@ async def check_health(port: int, path: str) -> tuple[bool, str]:
         return False, f"health check failed on port {port}: {exc}"
 
 
+async def wait_for_health(
+    port: int,
+    path: str,
+    health_checker: HealthChecker = check_health,
+    timeout_seconds: int = 30,
+    interval_seconds: int = 1,
+) -> tuple[bool, str]:
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    attempts = 0
+    last_log = "health check did not run"
+    while True:
+        attempts += 1
+        ok, last_log = await health_checker(port, path)
+        if ok:
+            return True, f"{last_log} (ready after {attempts} attempts)"
+        if asyncio.get_running_loop().time() >= deadline:
+            return False, f"{last_log} (timed out after {attempts} attempts)"
+        await asyncio.sleep(min(interval_seconds, max(0, deadline - asyncio.get_running_loop().time())))
+
+
 async def _check_project_health(plan: DeploymentPlan, health_checker: HealthChecker) -> tuple[bool, list[str]]:
-    frontend_ok, frontend_log = await health_checker(plan.frontend.port, "/")
-    backend_ok, backend_log = await health_checker(plan.backend.port, plan.backend.health_path)
+    (frontend_ok, frontend_log), (backend_ok, backend_log) = await asyncio.gather(
+        wait_for_health(plan.frontend.port, "/", health_checker),
+        wait_for_health(plan.backend.port, plan.backend.health_path, health_checker),
+    )
     return frontend_ok and backend_ok, [frontend_log, backend_log]
 
 

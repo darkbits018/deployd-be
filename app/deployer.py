@@ -2,10 +2,8 @@ import asyncio
 import json
 import time
 
-import httpx
-
 from app.db import get_conn
-from app.deployment_executor import DeploymentStage, execute_compose_deploy, execute_systemd_deploy
+from app.deployment_executor import DeploymentStage, execute_compose_deploy, execute_systemd_deploy, wait_for_health
 from app.deployment_models import BackendInput, DeploymentInput, FrontendInput, _validate_branch
 from app.deployment_planner import build_deployment_plan
 from app.systemd_ctl import is_systemd_available, restart_systemd_unit
@@ -63,14 +61,8 @@ async def execute_deploy(service_id: str, branch: str, commit_msg: str = "manual
             logs = [msg]
         elif stage_name == "Health Check":
             if svc["port"]:
-                try:
-                    async with httpx.AsyncClient(timeout=5) as client:
-                        res = await client.get(f"http://127.0.0.1:{svc['port']}/api/health")
-                        ok = res.status_code < 500
-                        logs = [f"GET http://127.0.0.1:{svc['port']}/api/health -> {res.status_code}"]
-                except Exception as exc:
-                    ok = False
-                    logs = [f"Health check failed: {exc}"]
+                ok, health_log = await wait_for_health(svc["port"], "/api/health")
+                logs = [health_log]
             else:
                 logs = ["No HTTP port configured — skipped"]
 
