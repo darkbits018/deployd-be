@@ -8,4 +8,12 @@ Systemd mode clones both repositories, runs the configured frontend build comman
 
 Review `ops/deployd-deployer-sudoers.example` before granting permissions. Deployd must run as a dedicated deployment user with access only to `/opt/apps`, approved systemd operations, Docker Compose operations, and relevant logs. Never expose arbitrary shell commands through the UI.
 
+For safe project deletion, install the cleanup helper alongside the other Deployd helpers:
+
+```bash
+sudo install -m 0755 ops/deployd-delete-project /usr/local/sbin/deployd-delete-project
+```
+
+The Delete Project action stops the project's managed services or Compose stack, removes its deployment directory, and then deletes Deployd records. It does not delete GitHub repositories or Nginx Proxy Manager entries.
+
 Environment variables entered in the New Project form are written to the project `.env` file during deployment and are excluded from generated previews and build logs.

@@ -1,15 +1,18 @@
 import json
 import re
+from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.auth import get_current_user
+from app.config import settings
 from app.db import get_conn
 from app.deployer import execute_deploy, execute_project_deploy
 from app.deployment_models import BackendInput, DeploymentInput, DeploymentMode, FrontendInput, _validate_branch
 from app.deployment_planner import build_deployment_plan, render_compose_file, render_proxy_preview, render_systemd_units
 from app.systemd_ctl import get_service_metrics, restart_systemd_unit
+from app.project_cleanup import ProjectCleanupError, cleanup_project
 
 router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depends(get_current_user)])
 
@@ -354,6 +357,39 @@ def list_projects():
                 }
             )
         return result
+
+
+@router.delete("/{project_id}", status_code=204)
+async def delete_project(project_id: str):
+    with get_conn() as conn:
+        project = conn.execute(
+            "SELECT id, deployment_mode FROM projects WHERE id = ?", (project_id,)
+        ).fetchone()
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    try:
+        await cleanup_project(project_id, project["deployment_mode"], Path(settings.deploy_root))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProjectCleanupError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM build_stages WHERE run_id IN "
+            "(SELECT id FROM build_runs WHERE service_id IN "
+            "(SELECT id FROM services WHERE project_id = ?))",
+            (project_id,),
+        )
+        conn.execute(
+            "DELETE FROM build_runs WHERE service_id IN "
+            "(SELECT id FROM services WHERE project_id = ?)",
+            (project_id,),
+        )
+        conn.execute("DELETE FROM services WHERE project_id = ?", (project_id,))
+        conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+    return Response(status_code=204)
 
 
 @router.get("/{project_id}/deployment-plan")

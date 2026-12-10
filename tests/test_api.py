@@ -69,6 +69,84 @@ def test_webhook_accepts_valid_signature(tmp_path):
     assert "billing-api" in res.json()["triggered"]
 
 
+def test_delete_project_requires_cleanup_before_removing_records(tmp_path, monkeypatch):
+    client = get_authed_client(tmp_path)
+    projects_router = importlib.import_module("app.routers.projects")
+    cleaned: list[tuple[str, str]] = []
+
+    async def fake_cleanup(project_id: str, deployment_mode: str, root):
+        cleaned.append((project_id, deployment_mode))
+
+    monkeypatch.setattr(projects_router, "cleanup_project", fake_cleanup)
+    created = client.post(
+        "/api/projects",
+        json={
+            "name": "Delete Me",
+            "deployment_mode": "systemd",
+            "frontend": {
+                "repo": "https://github.com/acme/delete-fe.git",
+                "branch": "main",
+                "domain": "delete.example.com",
+                "port": 8080,
+                "build_command": "npm run build",
+                "output_dir": "dist",
+            },
+            "backend": {
+                "repo": "https://github.com/acme/delete-be.git",
+                "branch": "main",
+                "domain": "api.delete.example.com",
+                "port": 8000,
+                "health_path": "/api/health",
+            },
+        },
+    )
+    assert created.status_code == 201
+
+    deleted = client.delete("/api/projects/delete-me")
+
+    assert deleted.status_code == 204
+    assert cleaned == [("delete-me", "systemd")]
+    assert client.get("/api/projects/delete-me/deployment-status").status_code == 404
+
+
+def test_delete_project_keeps_records_when_cleanup_fails(tmp_path, monkeypatch):
+    client = get_authed_client(tmp_path)
+    projects_router = importlib.import_module("app.routers.projects")
+
+    async def failed_cleanup(project_id: str, deployment_mode: str, root):
+        raise projects_router.ProjectCleanupError("service stop failed")
+
+    monkeypatch.setattr(projects_router, "cleanup_project", failed_cleanup)
+    created = client.post(
+        "/api/projects",
+        json={
+            "name": "Keep Me",
+            "deployment_mode": "systemd",
+            "frontend": {
+                "repo": "https://github.com/acme/keep-fe.git",
+                "branch": "main",
+                "domain": "keep.example.com",
+                "port": 8081,
+                "build_command": "npm run build",
+                "output_dir": "dist",
+            },
+            "backend": {
+                "repo": "https://github.com/acme/keep-be.git",
+                "branch": "main",
+                "domain": "api.keep.example.com",
+                "port": 8001,
+                "health_path": "/api/health",
+            },
+        },
+    )
+    assert created.status_code == 201
+
+    deleted = client.delete("/api/projects/keep-me")
+
+    assert deleted.status_code == 502
+    assert client.get("/api/projects/keep-me/deployment-status").status_code == 200
+
+
 def test_logs_by_date(tmp_path):
     client = get_authed_client(tmp_path)
     res = client.get("/api/logs/billing-app/billing-api?date=2026-12-04")

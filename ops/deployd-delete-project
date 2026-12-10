@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_id="${1:-}"
+if [[ ! "$project_id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+  echo "invalid project id" >&2
+  exit 2
+fi
+
+shopt -s nullglob
+units=(/etc/systemd/system/"$project_id"-*.service)
+for unit_path in "${units[@]}"; do
+  unit="$(basename "$unit_path")"
+  systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  rm -f -- "$unit_path"
+done
+systemctl daemon-reload
+echo "removed ${#units[@]} managed systemd units for $project_id"
