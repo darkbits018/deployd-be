@@ -11,6 +11,13 @@ def is_systemd_available() -> bool:
 
 
 def get_service_metrics(unit: str, fallback_status: str = "running") -> dict:
+    if unit.startswith("compose:"):
+        return {
+            "status": fallback_status,
+            "cpu": "0.0%",
+            "ram": "container",
+            "uptime": "managed by Docker Compose",
+        }
     if not is_systemd_available():
         return {
             "status": fallback_status,

@@ -1,0 +1,10 @@
+# Install as /etc/sudoers.d/deployd-deployer after reviewing the service user,
+# paths, and Docker group policy for this server.
+#
+# This intentionally grants only fixed service-management operations. Deployd
+# must validate repository, project, and unit names before invoking them.
+Cmnd_Alias DEPLOYD_SYSTEMD = /usr/bin/systemctl daemon-reload, /usr/bin/systemctl enable --now *.service, /usr/bin/systemctl restart *.service, /usr/bin/systemctl status *.service
+opc ALL=(root) NOPASSWD: DEPLOYD_SYSTEMD
+
+# Prefer adding opc to a dedicated Docker group rather than allowing sudo
+# access to an unrestricted docker command.

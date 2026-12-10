@@ -2,7 +2,7 @@ import json
 import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from app.auth import get_current_user
 from app.db import get_conn
@@ -38,7 +38,7 @@ class CreateProjectRequest(BaseModel):
     deployment_mode: DeploymentMode | None = None
     frontend: FrontendInput | None = None
     backend: BackendInput | None = None
-    environment: dict[str, str] = {}
+    environment: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_deployment_fields(self):
