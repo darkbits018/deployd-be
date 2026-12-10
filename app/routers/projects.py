@@ -2,11 +2,12 @@ import json
 import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from app.auth import get_current_user
 from app.db import get_conn
 from app.deployer import execute_deploy
+from app.deployment_models import BackendInput, DeploymentMode, FrontendInput
 from app.systemd_ctl import get_service_metrics, restart_systemd_unit
 
 router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depends(get_current_user)])
@@ -25,10 +26,24 @@ class NewServiceInput(BaseModel):
 
 class CreateProjectRequest(BaseModel):
     name: str
-    domain: str
-    repo: str
+    domain: str = ""
+    repo: str = ""
     db_name: str = "None"
-    services: list[NewServiceInput]
+    services: list[NewServiceInput] = []
+    deployment_mode: DeploymentMode | None = None
+    frontend: FrontendInput | None = None
+    backend: BackendInput | None = None
+    environment: dict[str, str] = {}
+
+    @model_validator(mode="after")
+    def validate_deployment_fields(self):
+        if self.deployment_mode is not None:
+            if not self.frontend or not self.backend:
+                raise ValueError("frontend and backend repositories are required")
+            for key in self.environment:
+                if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", key):
+                    raise ValueError("environment variable names must be uppercase identifiers")
+        return self
 
 
 def _slug(value: str) -> str:
@@ -82,6 +97,65 @@ def _render_systemd_unit(project_id: str, service_id: str, port: int | None) -> 
 
 @router.post("", status_code=201)
 def create_project(body: CreateProjectRequest):
+    if body.deployment_mode:
+        project_id = _slug(body.name)
+        with get_conn() as conn:
+            exists = conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if exists:
+                raise HTTPException(status_code=409, detail=f"Project '{project_id}' already exists")
+            frontend = body.frontend
+            backend = body.backend
+            assert frontend and backend
+            conn.execute(
+                """INSERT INTO projects (
+                    id, name, domain, repo, db_name, deployment_mode,
+                    frontend_repo, frontend_branch, frontend_domain, frontend_build_command, frontend_output_dir,
+                    backend_repo, backend_branch, backend_domain, backend_port, backend_health_path, environment_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    project_id,
+                    body.name.strip(),
+                    frontend.domain,
+                    frontend.repo,
+                    body.db_name.strip() or "None",
+                    body.deployment_mode,
+                    frontend.repo,
+                    frontend.branch,
+                    frontend.domain,
+                    frontend.build_command,
+                    frontend.output_dir,
+                    backend.repo,
+                    backend.branch,
+                    backend.domain,
+                    backend.port,
+                    backend.health_path,
+                    json.dumps(body.environment),
+                ),
+            )
+        return {
+            "project": {
+                "id": project_id,
+                "name": body.name.strip(),
+                "domain": frontend.domain,
+                "repo": frontend.repo,
+                "db": body.db_name.strip() or "None",
+                "deployment_mode": body.deployment_mode,
+                "frontend": frontend.model_dump(exclude={"repo"}),
+                "backend": backend.model_dump(exclude={"repo"}),
+                "services": [],
+            },
+            "generated": {
+                "nginx_path": None,
+                "nginx_conf": None,
+                "systemd_units": {},
+                "compose_file": "services:\n  frontend:\n    build: ./frontend\n  backend:\n    build: ./backend\n",
+                "proxy_targets": [
+                    {"domain": frontend.domain, "target": "frontend:80"},
+                    {"domain": backend.domain, "target": f"backend:{backend.port}"},
+                ],
+            },
+        }
+
     project_id = _slug(body.name)
     if not body.services:
         raise HTTPException(status_code=400, detail="At least one service is required")

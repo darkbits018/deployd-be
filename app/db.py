@@ -12,6 +12,18 @@ CREATE TABLE IF NOT EXISTS projects (
     domain TEXT NOT NULL,
     repo TEXT NOT NULL,
     db_name TEXT NOT NULL DEFAULT 'None'
+    ,deployment_mode TEXT NOT NULL DEFAULT 'systemd'
+    ,frontend_repo TEXT
+    ,frontend_branch TEXT
+    ,frontend_domain TEXT
+    ,frontend_build_command TEXT
+    ,frontend_output_dir TEXT
+    ,backend_repo TEXT
+    ,backend_branch TEXT
+    ,backend_domain TEXT
+    ,backend_port INTEGER
+    ,backend_health_path TEXT
+    ,environment_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS services (
@@ -62,6 +74,24 @@ def get_conn() -> Iterator[sqlite3.Connection]:
 def init_db() -> None:
     with get_conn() as conn:
         conn.executescript(SCHEMA)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
+        migrations = {
+            "deployment_mode": "ALTER TABLE projects ADD COLUMN deployment_mode TEXT NOT NULL DEFAULT 'systemd'",
+            "frontend_repo": "ALTER TABLE projects ADD COLUMN frontend_repo TEXT",
+            "frontend_branch": "ALTER TABLE projects ADD COLUMN frontend_branch TEXT",
+            "frontend_domain": "ALTER TABLE projects ADD COLUMN frontend_domain TEXT",
+            "frontend_build_command": "ALTER TABLE projects ADD COLUMN frontend_build_command TEXT",
+            "frontend_output_dir": "ALTER TABLE projects ADD COLUMN frontend_output_dir TEXT",
+            "backend_repo": "ALTER TABLE projects ADD COLUMN backend_repo TEXT",
+            "backend_branch": "ALTER TABLE projects ADD COLUMN backend_branch TEXT",
+            "backend_domain": "ALTER TABLE projects ADD COLUMN backend_domain TEXT",
+            "backend_port": "ALTER TABLE projects ADD COLUMN backend_port INTEGER",
+            "backend_health_path": "ALTER TABLE projects ADD COLUMN backend_health_path TEXT",
+            "environment_json": "ALTER TABLE projects ADD COLUMN environment_json TEXT NOT NULL DEFAULT '{}'",
+        }
+        for name, statement in migrations.items():
+            if name not in columns:
+                conn.execute(statement)
         count = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
         if count == 0:
             _seed_demo_data(conn)

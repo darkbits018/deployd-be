@@ -101,3 +101,59 @@ def test_create_project_generates_configs(tmp_path):
     assert len(data["project"]["services"]) == 2
     assert "server_name shop.yourdomain.com;" in data["generated"]["nginx_conf"]
     assert "shop-api-api.service" in data["generated"]["systemd_units"]
+
+
+def test_create_two_repo_compose_project_returns_deployment_plan(tmp_path):
+    client = get_authed_client(tmp_path)
+    res = client.post(
+        "/api/projects",
+        json={
+            "name": "Storefront",
+            "deployment_mode": "compose",
+            "frontend": {
+                "repo": "https://github.com/acme/store-fe.git",
+                "branch": "main",
+                "domain": "shop.example.com",
+                "build_command": "npm run build",
+                "output_dir": "dist",
+            },
+            "backend": {
+                "repo": "https://github.com/acme/store-be.git",
+                "branch": "main",
+                "domain": "api.shop.example.com",
+                "port": 8010,
+                "health_path": "/api/health",
+            },
+            "environment": {"DATABASE_URL": "postgresql://secret"},
+        },
+    )
+    assert res.status_code == 201
+    data = res.json()
+    assert data["project"]["deployment_mode"] == "compose"
+    assert "postgresql://secret" not in res.text
+
+
+def test_create_project_rejects_unsafe_repository_and_port(tmp_path):
+    client = get_authed_client(tmp_path)
+    res = client.post(
+        "/api/projects",
+        json={
+            "name": "Unsafe",
+            "deployment_mode": "systemd",
+            "frontend": {
+                "repo": "https://github.com/acme/unsafe.git",
+                "branch": "main",
+                "domain": "unsafe.example.com",
+                "build_command": "npm run build",
+                "output_dir": "dist",
+            },
+            "backend": {
+                "repo": "file:///tmp/unsafe",
+                "branch": "main; rm -rf /",
+                "domain": "api.unsafe.example.com",
+                "port": 1,
+                "health_path": "/api/health",
+            },
+        },
+    )
+    assert res.status_code == 422
