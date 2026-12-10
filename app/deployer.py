@@ -6,7 +6,7 @@ import httpx
 
 from app.db import get_conn
 from app.deployment_executor import DeploymentStage, execute_compose_deploy, execute_systemd_deploy
-from app.deployment_models import BackendInput, DeploymentInput, FrontendInput
+from app.deployment_models import BackendInput, DeploymentInput, FrontendInput, _validate_branch
 from app.deployment_planner import build_deployment_plan
 from app.systemd_ctl import is_systemd_available, restart_systemd_unit
 
@@ -100,10 +100,10 @@ async def execute_deploy(service_id: str, branch: str, commit_msg: str = "manual
     return run_id
 
 
-def _project_plan(row):
+def _project_plan(row, branch: str | None = None):
     if not row["frontend_repo"] or not row["backend_repo"]:
         raise ValueError(f"Project {row['id']} has no dual-repository deployment configuration")
-    return build_deployment_plan(
+    plan = build_deployment_plan(
         row["id"],
         DeploymentInput(
             deployment_mode=row["deployment_mode"],
@@ -111,6 +111,7 @@ def _project_plan(row):
                 repo=row["frontend_repo"],
                 branch=row["frontend_branch"] or "main",
                 domain=row["frontend_domain"],
+                port=row["frontend_port"] or 8080,
                 build_command=row["frontend_build_command"] or "npm run build",
                 output_dir=row["frontend_output_dir"] or "dist",
             ),
@@ -124,6 +125,17 @@ def _project_plan(row):
             environment=json.loads(row["environment_json"] or "{}"),
         ),
     )
+    if branch is not None:
+        branch = _validate_branch(branch)
+        plan = plan.__class__(
+            project_id=plan.project_id,
+            mode=plan.mode,
+            frontend=plan.frontend.model_copy(update={"branch": branch}),
+            backend=plan.backend.model_copy(update={"branch": branch}),
+            environment=plan.environment,
+            environment_keys=plan.environment_keys,
+        )
+    return plan
 
 
 def _redact(lines: list[str], secrets: dict[str, str]) -> list[str]:
@@ -139,7 +151,7 @@ async def execute_project_deploy(project_id: str, branch: str | None = None) -> 
         project = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         if not project:
             raise ValueError(f"Project {project_id} not found")
-        plan = _project_plan(project)
+        plan = _project_plan(project, branch)
         services = conn.execute(
             "SELECT id FROM services WHERE project_id = ? ORDER BY id",
             (project_id,),

@@ -2,12 +2,12 @@ import json
 import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.auth import get_current_user
 from app.db import get_conn
 from app.deployer import execute_deploy, execute_project_deploy
-from app.deployment_models import BackendInput, DeploymentInput, DeploymentMode, FrontendInput
+from app.deployment_models import BackendInput, DeploymentInput, DeploymentMode, FrontendInput, _validate_branch
 from app.deployment_planner import build_deployment_plan, render_compose_file, render_proxy_preview, render_systemd_units
 from app.systemd_ctl import get_service_metrics, restart_systemd_unit
 
@@ -17,9 +17,16 @@ router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depe
 class DeployRequest(BaseModel):
     branch: str = "main"
 
+    _branch = field_validator("branch")(_validate_branch)
+
 
 class ProjectDeployRequest(BaseModel):
     branch: str | None = None
+
+    @field_validator("branch")
+    @classmethod
+    def validate_branch(cls, value: str | None) -> str | None:
+        return _validate_branch(value) if value is not None else None
 
 
 class NewServiceInput(BaseModel):
@@ -96,6 +103,7 @@ def _deployment_input_from_row(row) -> DeploymentInput:
             repo=row["frontend_repo"],
             branch=row["frontend_branch"] or "main",
             domain=row["frontend_domain"],
+            port=row["frontend_port"] or 8080,
             build_command=row["frontend_build_command"] or "npm run build",
             output_dir=row["frontend_output_dir"] or "dist",
         ),
@@ -148,9 +156,9 @@ def create_project(body: CreateProjectRequest):
             conn.execute(
                 """INSERT INTO projects (
                     id, name, domain, repo, db_name, deployment_mode,
-                    frontend_repo, frontend_branch, frontend_domain, frontend_build_command, frontend_output_dir,
+                    frontend_repo, frontend_branch, frontend_domain, frontend_port, frontend_build_command, frontend_output_dir,
                     backend_repo, backend_branch, backend_domain, backend_port, backend_health_path, environment_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     project_id,
                     body.name.strip(),
@@ -161,6 +169,7 @@ def create_project(body: CreateProjectRequest):
                     frontend.repo,
                     frontend.branch,
                     frontend.domain,
+                    frontend.port,
                     frontend.build_command,
                     frontend.output_dir,
                     backend.repo,
@@ -330,7 +339,7 @@ def list_projects():
                     "domain": p["domain"],
                     "repo": p["repo"],
                     "db": p["db_name"],
-                    "deployment_mode": p["deployment_mode"],
+                    "deployment_mode": p["deployment_mode"] if p["frontend_repo"] and p["backend_repo"] else None,
                     "services": [
                         {
                             "id": s["id"],
@@ -379,6 +388,26 @@ def trigger_project_deploy(
         _deployment_input_from_row(project)
     background_tasks.add_task(execute_project_deploy, project_id, body.branch)
     return {"queued": True, "project_id": project_id, "deployment_mode": project["deployment_mode"]}
+
+
+@router.get("/{project_id}/deployment-status")
+def get_deployment_status(project_id: str):
+    with get_conn() as conn:
+        project = conn.execute("SELECT id FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        services = conn.execute(
+            "SELECT id, name, status FROM services WHERE project_id = ? ORDER BY id",
+            (project_id,),
+        ).fetchall()
+        status = "passed" if services and all(s["status"] == "running" for s in services) else "deploying"
+        if any(s["status"] == "failed" for s in services):
+            status = "failed"
+        return {
+            "project_id": project_id,
+            "status": status,
+            "services": [dict(service) for service in services],
+        }
 
 
 @router.get("/{project_id}/services/{service_id}")

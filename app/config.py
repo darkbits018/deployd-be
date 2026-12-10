@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     github_client_secret: str = ""
     github_redirect_uri: str = "http://127.0.0.1:8000/api/auth/github/callback"
     allowed_github_users: str = "darkbits018"
+    compose_proxy_network: str = "npm_proxy"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

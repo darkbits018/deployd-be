@@ -45,6 +45,7 @@ class RepositoryInput(BaseModel):
 
 
 class FrontendInput(RepositoryInput):
+    port: int = Field(default=8080, ge=1024, le=65535)
     build_command: str = "npm run build"
     output_dir: str = "dist"
 

@@ -5,9 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
+import httpx
+
 from app.deployment_planner import DeploymentPlan, render_compose_file, render_systemd_units
 
 CommandRunner = Callable[[list[str], Path | None], Awaitable[tuple[bool, list[str]]]]
+HealthChecker = Callable[[int, str], Awaitable[tuple[bool, str]]]
 
 
 @dataclass(frozen=True)
@@ -48,57 +51,79 @@ def _write_environment(plan: DeploymentPlan, project_root: Path) -> None:
 async def _clone(repo: str, branch: str, destination: Path, runner: CommandRunner) -> tuple[bool, list[str]]:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if (destination / ".git").exists():
-        return await runner(["git", "fetch", "origin", branch], destination)
+        ok, logs = await runner(["git", "fetch", "origin", branch], destination)
+        if not ok:
+            return ok, logs
+        ok, checkout_logs = await runner(["git", "checkout", "-B", branch, f"origin/{branch}"], destination)
+        if not ok:
+            return ok, logs + checkout_logs
+        ok, reset_logs = await runner(["git", "reset", "--hard", f"origin/{branch}"], destination)
+        return ok, logs + checkout_logs + reset_logs
     return await runner(["git", "clone", "--branch", branch, repo, str(destination)], destination.parent)
+
+
+async def check_health(port: int, path: str) -> tuple[bool, str]:
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            response = await client.get(f"http://127.0.0.1:{port}{path}")
+        return response.status_code < 400, f"GET http://127.0.0.1:{port}{path} -> {response.status_code}"
+    except Exception as exc:
+        return False, f"health check failed on port {port}: {exc}"
+
+
+async def _check_project_health(plan: DeploymentPlan, health_checker: HealthChecker) -> tuple[bool, list[str]]:
+    frontend_ok, frontend_log = await health_checker(plan.frontend.port, "/")
+    backend_ok, backend_log = await health_checker(plan.backend.port, plan.backend.health_path)
+    return frontend_ok and backend_ok, [frontend_log, backend_log]
 
 
 async def execute_compose_deploy(
     plan: DeploymentPlan,
     root: Path = Path("/opt/apps"),
     runner: CommandRunner = run_command,
+    health_checker: HealthChecker = check_health,
 ) -> list[DeploymentStage]:
     project_root = _project_root(root, plan.project_id)
     _write_environment(plan, project_root)
     stages: list[DeploymentStage] = []
-
     clone_logs: list[str] = []
-    for name, repo, branch in (
-        ("frontend", plan.frontend.repo, plan.frontend.branch),
-        ("backend", plan.backend.repo, plan.backend.branch),
-    ):
+    for name, repo, branch in (("frontend", plan.frontend.repo, plan.frontend.branch), ("backend", plan.backend.repo, plan.backend.branch)):
         ok, logs = await _clone(repo, branch, project_root / name, runner)
         clone_logs.extend([f"{name}: {line}" for line in logs])
         if not ok:
             stages.append(DeploymentStage("Clone Repositories", "failed", clone_logs))
             return stages
+        if not (project_root / name / "Dockerfile").is_file():
+            stages.append(DeploymentStage("Clone Repositories", "failed", clone_logs + [f"{name}: Dockerfile is required for Compose mode"]))
+            return stages
     stages.append(DeploymentStage("Clone Repositories", "passed", clone_logs))
 
-    compose_path = project_root / "compose.yml"
-    compose_path.write_text(render_compose_file(plan), encoding="utf-8")
+    (project_root / "compose.yml").write_text(render_compose_file(plan), encoding="utf-8")
     ok, logs = await runner(["docker", "compose", "config"], project_root)
     stages.append(DeploymentStage("Validate Compose", "passed" if ok else "failed", logs))
     if not ok:
         return stages
-
     ok, logs = await runner(["docker", "compose", "up", "-d", "--build"], project_root)
     stages.append(DeploymentStage("Start Compose", "passed" if ok else "failed", logs))
+    if not ok:
+        return stages
+    health_ok, health_logs = await _check_project_health(plan, health_checker)
+    stages.append(DeploymentStage("Health Check", "passed" if health_ok else "failed", health_logs))
     return stages
 
 
 async def execute_systemd_deploy(
     plan: DeploymentPlan,
     root: Path = Path("/opt/apps"),
-    systemd_dir: Path = Path("/etc/systemd/system"),
+    systemd_dir: Path | None = None,
     runner: CommandRunner = run_command,
+    health_checker: HealthChecker = check_health,
 ) -> list[DeploymentStage]:
     project_root = _project_root(root, plan.project_id)
     _write_environment(plan, project_root)
     stages: list[DeploymentStage] = []
     clone_logs: list[str] = []
-    for name, repo, branch in (
-        ("frontend", plan.frontend.repo, plan.frontend.branch),
-        ("backend", plan.backend.repo, plan.backend.branch),
-    ):
+    for name, repo, branch in (("frontend", plan.frontend.repo, plan.frontend.branch), ("backend", plan.backend.repo, plan.backend.branch)):
         ok, logs = await _clone(repo, branch, project_root / name, runner)
         clone_logs.extend([f"{name}: {line}" for line in logs])
         if not ok:
@@ -106,23 +131,37 @@ async def execute_systemd_deploy(
             return stages
     stages.append(DeploymentStage("Clone Repositories", "passed", clone_logs))
 
-    systemd_dir.mkdir(parents=True, exist_ok=True)
+    unit_dir = systemd_dir or (project_root / ".deployd" / "units")
+    unit_dir.mkdir(parents=True, exist_ok=True)
     for unit_name, content in render_systemd_units(plan).items():
-        (systemd_dir / unit_name).write_text(content, encoding="utf-8")
+        (unit_dir / unit_name).write_text(content, encoding="utf-8")
+    if systemd_dir is None:
+        ok, logs = await runner(["sudo", "/usr/local/sbin/deployd-install-units", plan.project_id, str(unit_dir)], project_root)
+        stages.append(DeploymentStage("Install Services", "passed" if ok else "failed", logs))
+        if not ok:
+            return stages
 
-    build_argv = shlex.split(plan.frontend.build_command)
-    ok, logs = await runner(build_argv, project_root / "frontend")
-    stages.append(DeploymentStage("Build Frontend", "passed" if ok else "failed", logs))
+    ok, logs = await runner(["python3.12", "-m", "venv", ".venv"], project_root / "backend")
+    stages.append(DeploymentStage("Create Backend Environment", "passed" if ok else "failed", logs))
+    if not ok:
+        return stages
+    ok, logs = await runner([".venv/bin/pip", "install", "-r", "requirements.txt"], project_root / "backend")
+    stages.append(DeploymentStage("Install Backend Dependencies", "passed" if ok else "failed", logs))
     if not ok:
         return stages
 
+    ok, logs = await runner(shlex.split(plan.frontend.build_command), project_root / "frontend")
+    stages.append(DeploymentStage("Build Frontend", "passed" if ok else "failed", logs))
+    if not ok:
+        return stages
     ok, logs = await runner(["sudo", "systemctl", "daemon-reload"], project_root)
     if not ok:
         stages.append(DeploymentStage("Reload Services", "failed", logs))
         return stages
-    ok, restart_logs = await runner(
-        ["sudo", "systemctl", "enable", "--now", f"{plan.project_id}-backend.service", f"{plan.project_id}-frontend.service"],
-        project_root,
-    )
+    ok, restart_logs = await runner(["sudo", "systemctl", "enable", "--now", f"{plan.project_id}-backend.service", f"{plan.project_id}-frontend.service"], project_root)
     stages.append(DeploymentStage("Reload Services", "passed" if ok else "failed", logs + restart_logs))
+    if not ok:
+        return stages
+    health_ok, health_logs = await _check_project_health(plan, health_checker)
+    stages.append(DeploymentStage("Health Check", "passed" if health_ok else "failed", health_logs))
     return stages

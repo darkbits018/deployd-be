@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS projects (
     ,frontend_repo TEXT
     ,frontend_branch TEXT
     ,frontend_domain TEXT
+    ,frontend_port INTEGER
     ,frontend_build_command TEXT
     ,frontend_output_dir TEXT
     ,backend_repo TEXT
@@ -80,6 +81,7 @@ def init_db() -> None:
             "frontend_repo": "ALTER TABLE projects ADD COLUMN frontend_repo TEXT",
             "frontend_branch": "ALTER TABLE projects ADD COLUMN frontend_branch TEXT",
             "frontend_domain": "ALTER TABLE projects ADD COLUMN frontend_domain TEXT",
+            "frontend_port": "ALTER TABLE projects ADD COLUMN frontend_port INTEGER",
             "frontend_build_command": "ALTER TABLE projects ADD COLUMN frontend_build_command TEXT",
             "frontend_output_dir": "ALTER TABLE projects ADD COLUMN frontend_output_dir TEXT",
             "backend_repo": "ALTER TABLE projects ADD COLUMN backend_repo TEXT",

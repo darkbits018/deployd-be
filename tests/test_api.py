@@ -199,3 +199,8 @@ def test_project_deployment_plan_and_queue(tmp_path, monkeypatch):
     deploy = client.post("/api/projects/deployable-store/deploy", json={"branch": "main"})
     assert deploy.status_code == 202
     assert queued == [("deployable-store", "main")]
+
+    status = client.get("/api/projects/deployable-store/deployment-status")
+    assert status.status_code == 200
+    assert status.json()["status"] == "deploying"
+    assert len(status.json()["services"]) == 2

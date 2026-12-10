@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from app.deployment_models import BackendInput, DeploymentInput, FrontendInput
+from app.config import settings
 
 
 @dataclass(frozen=True)
@@ -38,9 +39,11 @@ def render_compose_file(plan: DeploymentPlan) -> str:
       - .env
     expose:
       - \"80\"
+    ports:
+      - \"127.0.0.1:{plan.frontend.port}:80\"
     networks:
       - project
-      - npm_proxy
+      - {settings.compose_proxy_network}
 
   backend:
     build:
@@ -50,9 +53,11 @@ def render_compose_file(plan: DeploymentPlan) -> str:
       - .env
     expose:
       - \"{plan.backend.port}\"
+    ports:
+      - \"127.0.0.1:{plan.backend.port}:{plan.backend.port}\"
     networks:
       - project
-      - npm_proxy
+      - {settings.compose_proxy_network}
     healthcheck:
       test: [\"CMD-SHELL\", \"curl -fsS http://localhost:{plan.backend.port}{plan.backend.health_path} || exit 1\"]
       interval: 30s
@@ -62,7 +67,7 @@ def render_compose_file(plan: DeploymentPlan) -> str:
 networks:
   project:
     name: {network_name}
-  npm_proxy:
+  {settings.compose_proxy_network}:
     external: true
 """
 
@@ -92,7 +97,7 @@ After=network.target
 [Service]
 User=opc
 WorkingDirectory=/opt/apps/{plan.project_id}/frontend/{plan.frontend.output_dir}
-ExecStart=/usr/bin/python3 -m http.server 8080 --bind 127.0.0.1
+ExecStart=/usr/bin/python3 -m http.server {plan.frontend.port} --bind 127.0.0.1
 Restart=always
 RestartSec=3
 
@@ -113,7 +118,7 @@ def render_proxy_preview(plan: DeploymentPlan) -> dict[str, object]:
         ]
     else:
         targets = [
-            {"domain": plan.frontend.domain, "target": "127.0.0.1:8080"},
+            {"domain": plan.frontend.domain, "target": f"127.0.0.1:{plan.frontend.port}"},
             {"domain": plan.backend.domain, "target": f"127.0.0.1:{plan.backend.port}"},
         ]
-    return {"mode": "preview", "targets": targets}
+    return {"mode": "preview", "network": settings.compose_proxy_network, "targets": targets}

@@ -3,7 +3,7 @@
 #
 # This intentionally grants only fixed service-management operations. Deployd
 # must validate repository, project, and unit names before invoking them.
-Cmnd_Alias DEPLOYD_SYSTEMD = /usr/bin/systemctl daemon-reload, /usr/bin/systemctl enable --now *.service, /usr/bin/systemctl restart *.service, /usr/bin/systemctl status *.service
+Cmnd_Alias DEPLOYD_SYSTEMD = /usr/local/sbin/deployd-install-units *, /usr/bin/systemctl restart deployd-*.service, /usr/bin/systemctl status deployd-*.service
 opc ALL=(root) NOPASSWD: DEPLOYD_SYSTEMD
 
 # Prefer adding opc to a dedicated Docker group rather than allowing sudo

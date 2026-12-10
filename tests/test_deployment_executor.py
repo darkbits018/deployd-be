@@ -34,17 +34,25 @@ class Recorder:
 
     async def __call__(self, argv: list[str], cwd: Path | None = None) -> tuple[bool, list[str]]:
         self.commands.append(argv)
+        if argv[:2] == ["git", "clone"]:
+            target = Path(argv[-1])
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "Dockerfile").write_text("FROM scratch", encoding="utf-8")
         if self.failed_command and self.failed_command in argv:
             return False, [f"failed: {self.failed_command}"]
         return True, ["ok"]
 
 
+async def healthy(_port: int, path: str) -> tuple[bool, str]:
+    return True, f"healthy {path}"
+
+
 @pytest.mark.anyio
 async def test_compose_deploy_clones_both_repositories_and_starts_stack(tmp_path):
     runner = Recorder()
-    stages = await execute_compose_deploy(plan("compose"), tmp_path, runner=runner)
+    stages = await execute_compose_deploy(plan("compose"), tmp_path, runner=runner, health_checker=healthy)
 
-    assert [stage.name for stage in stages] == ["Clone Repositories", "Validate Compose", "Start Compose"]
+    assert [stage.name for stage in stages] == ["Clone Repositories", "Validate Compose", "Start Compose", "Health Check"]
     assert all(stage.status == "passed" for stage in stages)
     assert (tmp_path / "storefront" / "compose.yml").exists()
     assert ["docker", "compose", "config"] in runner.commands
@@ -56,7 +64,12 @@ async def test_systemd_deploy_writes_units_and_stops_after_failed_build(tmp_path
     runner = Recorder(failed_command="npm")
     stages = await execute_systemd_deploy(plan("systemd"), tmp_path, tmp_path / "systemd", runner=runner)
 
-    assert [stage.name for stage in stages] == ["Clone Repositories", "Build Frontend"]
+    assert [stage.name for stage in stages] == [
+        "Clone Repositories",
+        "Create Backend Environment",
+        "Install Backend Dependencies",
+        "Build Frontend",
+    ]
     assert stages[-1].status == "failed"
     assert (tmp_path / "systemd" / "storefront-backend.service").exists()
     assert not any(command[:3] == ["sudo", "systemctl", "daemon-reload"] for command in runner.commands)

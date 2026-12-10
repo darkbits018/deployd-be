@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_id="${1:-}"
+source_dir="${2:-}"
+
+if [[ ! "$project_id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+  echo "invalid project id" >&2
+  exit 2
+fi
+case "$source_dir" in
+  /opt/apps/$project_id/.deployd/units) ;;
+  *) echo "unit source must be the project's managed unit directory" >&2; exit 2 ;;
+esac
+
+shopt -s nullglob
+units=("$source_dir"/"$project_id"-*.service)
+if ((${#units[@]} == 0)); then
+  echo "no managed units found" >&2
+  exit 2
+fi
+
+for unit in "${units[@]}"; do
+  install -o root -g root -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"
+done
+systemctl daemon-reload
+for unit in "${units[@]}"; do
+  systemctl enable --now "$(basename "$unit")"
+done
